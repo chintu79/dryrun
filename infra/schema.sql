@@ -8,6 +8,10 @@ CREATE TABLE IF NOT EXISTS users (
     xp_total          INT NOT NULL DEFAULT 0,
     streak_count      INT NOT NULL DEFAULT 0,
     last_active_date  DATE,
+    ai_provider_label TEXT NOT NULL DEFAULT '',
+    ai_api_base       TEXT NOT NULL DEFAULT '',
+    ai_model          TEXT NOT NULL DEFAULT '',
+    ai_api_key        TEXT NOT NULL DEFAULT '',
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

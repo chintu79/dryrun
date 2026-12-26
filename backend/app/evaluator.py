@@ -9,8 +9,7 @@ Includes:
 import json
 from typing import Any, Optional
 
-from app.config import settings
-from app.llm import call_json_llm
+from app.llm import LLMConfig, call_json_llm, resolve_llm_config
 
 
 def compute_xp(
@@ -41,8 +40,10 @@ async def evaluate_attempt(
     notes_md: str,
     test_results: Optional[dict[str, Any]] = None,
     image_b64: Optional[str] = None,
+    llm_config: Optional[LLMConfig] = None,
 ) -> dict[str, Any]:
     """Calls the configured AI model with a tight JSON rubric schema."""
+    cfg = llm_config or resolve_llm_config()
     system_prompt = (
         "You are a concise technical interview evaluator. "
         "Return ONLY valid JSON with keys: "
@@ -76,9 +77,11 @@ async def evaluate_attempt(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": content},
         ],
+        llm_config=cfg,
         max_tokens=2048,
         temperature=0.2,
-        timeout=60.0,
+        timeout=90.0,
+        low_reasoning=True,
     )
 
     rubric_raw = parsed.get("rubric_scores") or {}
@@ -92,7 +95,7 @@ async def evaluate_attempt(
         else {}
     )
     return {
-        "model_name": settings.inkling_model,
+        "model_name": cfg.model,
         "overall_score": max(0, min(100, int(parsed.get("overall_score", 0)))),
         "rubric_scores": rubric_scores,
         "feedback_md": str(parsed.get("feedback_md", "")),

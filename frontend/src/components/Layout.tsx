@@ -21,13 +21,12 @@ export function Layout() {
 
   const activeRoomId = roomId || rooms[0]?.id;
   const hubPath = activeRoomId ? `/rooms/${activeRoomId}` : "/rooms";
-  const historyPath = activeRoomId ? `/rooms/${activeRoomId}/history` : "/rooms";
 
   const isHub =
     location.pathname.startsWith("/rooms/") &&
     !location.pathname.includes("/history");
-  const isHistory = location.pathname.includes("/history");
   const isInterviews = location.pathname.startsWith("/interviews");
+  const isProfile = location.pathname.startsWith("/profile");
 
   const initials = (user?.name || "P")
     .split(" ")
@@ -96,32 +95,43 @@ export function Layout() {
             Interviews
           </Link>
           <Link
-            to={historyPath}
+            to="/profile"
             className={`px-3 py-1 rounded-md text-xs sm:text-sm font-medium transition-colors ${
-              isHistory
+              isProfile
                 ? "bg-[#1A2235] text-[#F1F5F9]"
                 : "text-[#94A3B8] hover:text-[#F1F5F9]"
             }`}
           >
-            History & XP
+            Profile
           </Link>
         </nav>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          <div className="hidden md:flex items-center gap-1.5 text-xs font-mono bg-[#1A2235] border border-[#243047] px-2.5 py-1 rounded-full text-amber-300">
+          <Link
+            to="/profile"
+            className="hidden md:flex items-center gap-1.5 text-xs font-mono bg-[#1A2235] hover:bg-[#243047] border border-[#243047] px-2.5 py-1 rounded-full text-amber-300 transition-colors"
+          >
             <Flame className="w-3.5 h-3.5" />
             <span>{user?.streak_count ?? 0}d</span>
-          </div>
-          <div className="hidden md:flex items-center gap-1.5 text-xs font-mono bg-[#1A2235] border border-[#243047] px-2.5 py-1 rounded-full text-[#38BDF8]">
+          </Link>
+          <Link
+            to="/profile"
+            className="hidden md:flex items-center gap-1.5 text-xs font-mono bg-[#1A2235] hover:bg-[#243047] border border-[#243047] px-2.5 py-1 rounded-full text-[#38BDF8] transition-colors"
+          >
             <Sparkles className="w-3.5 h-3.5" />
             <span>{user?.xp_total ?? 0} XP</span>
-          </div>
-          <div
-            title={user?.email}
-            className="w-8 h-8 rounded-full bg-sky-500/20 border border-sky-500/40 text-sky-300 text-xs font-semibold flex items-center justify-center"
+          </Link>
+          <Link
+            to="/profile"
+            title={`${user?.name} — Profile & Settings`}
+            className={`w-8 h-8 rounded-full text-xs font-semibold flex items-center justify-center border transition-colors ${
+              isProfile
+                ? "bg-sky-500/30 border-[#38BDF8] text-white"
+                : "bg-sky-500/20 border-sky-500/40 text-sky-300 hover:bg-sky-500/30"
+            }`}
           >
             {initials}
-          </div>
+          </Link>
           <button
             onClick={() => {
               logout();

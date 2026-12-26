@@ -19,8 +19,23 @@ export interface UserProfile {
   xp_total: number;
   streak_count: number;
   last_active_date: string | null;
+  ai_provider_label?: string;
+  ai_api_base?: string;
+  ai_model?: string;
+  ai_api_key_set?: boolean;
+  ai_api_key_masked?: string;
   created_at: string;
   round_averages: Partial<Record<RoundType, RoundAverage>>;
+}
+
+export interface UserAiSettings {
+  ai_provider_label: string;
+  ai_api_base: string;
+  ai_model: string;
+  ai_api_key_set: boolean;
+  ai_api_key_masked: string;
+  active_source: "user" | "server";
+  server_default_model: string;
 }
 
 export interface RoomSummary {
@@ -128,6 +143,8 @@ export interface Evaluation {
 export interface HistoryItem {
   id: string;
   question_id: string;
+  room_id?: string;
+  room_name?: string;
   solved_by: string;
   solver_name: string;
   status: AttemptStatus;

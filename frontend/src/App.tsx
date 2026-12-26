@@ -4,9 +4,9 @@ import { Loader2 } from "lucide-react";
 import { Layout } from "./components/Layout";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AuthPage } from "./pages/AuthPage";
-import { HistoryPage } from "./pages/HistoryPage";
 import { QuestionHubPage } from "./pages/QuestionHubPage";
 import { RoomsPage } from "./pages/RoomsPage";
+import { UserPage } from "./pages/UserPage";
 
 // Lazy-load heavy routes (Monaco, Sandpack, Excalidraw, LiveKit)
 const AttemptWorkspacePage = lazy(() =>
@@ -84,7 +84,15 @@ export default function App() {
                 path="/rooms/:roomId/questions/:questionId/edit"
                 element={<QuestionBuilderPage />}
               />
-              <Route path="/rooms/:roomId/history" element={<HistoryPage />} />
+              <Route path="/profile" element={<UserPage />} />
+            <Route
+              path="/settings"
+              element={<Navigate to="/profile?tab=ai" replace />}
+            />
+            <Route
+              path="/rooms/:roomId/history"
+              element={<Navigate to="/profile?tab=history" replace />}
+            />
               <Route path="/interviews" element={<InterviewsPage />} />
               <Route
                 path="/attempts/:attemptId/report"

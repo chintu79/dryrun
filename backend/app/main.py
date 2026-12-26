@@ -22,6 +22,7 @@ from app.auth import (
 from app.config import settings
 from app.evaluator import compute_xp, evaluate_attempt
 from app.judge0 import run_test_cases
+from app.llm import LLMConfig, mask_api_key, resolve_llm_config, test_llm_connection
 from app.question_ai import AssistTarget, generate_question_content
 
 RoundType = Literal["dsa", "machine_coding", "system_design", "behavioral"]
@@ -75,6 +76,17 @@ def get_pool() -> asyncpg.Pool:
 async def lifespan(_app: FastAPI):
     global db_pool
     db_pool = await asyncpg.create_pool(settings.database_url, min_size=1, max_size=10)
+    # Ensure BYOP AI provider columns exist on existing databases
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """
+            ALTER TABLE users
+                ADD COLUMN IF NOT EXISTS ai_provider_label TEXT NOT NULL DEFAULT '',
+                ADD COLUMN IF NOT EXISTS ai_api_base TEXT NOT NULL DEFAULT '',
+                ADD COLUMN IF NOT EXISTS ai_model TEXT NOT NULL DEFAULT '',
+                ADD COLUMN IF NOT EXISTS ai_api_key TEXT NOT NULL DEFAULT ''
+            """
+        )
     yield
     if db_pool:
         await db_pool.close()
@@ -193,6 +205,18 @@ class QuestionAiAssistReq(BaseModel):
     instructions: str = ""
 
 
+class UpdateProfileReq(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class AiSettingsReq(BaseModel):
+    ai_provider_label: str = Field(default="", max_length=60)
+    ai_api_base: str = Field(default="", max_length=300)
+    ai_model: str = Field(default="", max_length=150)
+    # Optional: omit or leave blank to keep the currently saved key
+    ai_api_key: Optional[str] = Field(default=None, max_length=500)
+
+
 # ---------------------------------------------------------------------------
 # Health
 # ---------------------------------------------------------------------------
@@ -216,7 +240,8 @@ async def health():
 async def _fetch_profile(conn: asyncpg.Connection, user_id: str) -> dict[str, Any]:
     user = await conn.fetchrow(
         """
-        SELECT id, name, email, xp_total, streak_count, last_active_date, created_at
+        SELECT id, name, email, xp_total, streak_count, last_active_date,
+               ai_provider_label, ai_api_base, ai_model, ai_api_key, created_at
         FROM users WHERE id = $1::uuid
         """,
         user_id,
@@ -236,10 +261,31 @@ async def _fetch_profile(conn: asyncpg.Connection, user_id: str) -> dict[str, An
         user_id,
     )
     profile = row_to_dict(user)
+    raw_key = profile.pop("ai_api_key", "") or ""
+    profile["ai_api_key_set"] = bool(raw_key.strip())
+    profile["ai_api_key_masked"] = mask_api_key(raw_key)
     profile["round_averages"] = {
         r["round_type"]: {"avg_score": r["avg_score"], "count": r["count"]} for r in avg_rows
     }
     return profile
+
+
+def _format_ai_settings_row(row: asyncpg.Record) -> dict[str, Any]:
+    raw_key = row["ai_api_key"] or ""
+    has_user_cfg = bool(
+        (row["ai_api_base"] or "").strip()
+        and (row["ai_model"] or "").strip()
+        and raw_key.strip()
+    )
+    return {
+        "ai_provider_label": row["ai_provider_label"] or "",
+        "ai_api_base": row["ai_api_base"] or "",
+        "ai_model": row["ai_model"] or "",
+        "ai_api_key_set": bool(raw_key.strip()),
+        "ai_api_key_masked": mask_api_key(raw_key),
+        "active_source": "user" if has_user_cfg else "server",
+        "server_default_model": settings.inkling_model if settings.inkling_api_key.strip() else "",
+    }
 
 
 @app.post("/api/auth/signup", status_code=status.HTTP_201_CREATED)
@@ -286,6 +332,154 @@ async def login(req: LoginReq):
 async def get_me(user_id: str = Depends(get_current_user_id)):
     async with get_pool().acquire() as conn:
         return await _fetch_profile(conn, user_id)
+
+
+# ---------------------------------------------------------------------------
+# User Profile, History & BYOP AI Provider Settings
+# ---------------------------------------------------------------------------
+
+
+@app.patch("/api/users/me")
+async def update_my_profile(
+    req: UpdateProfileReq,
+    user_id: str = Depends(get_current_user_id),
+):
+    async with get_pool().acquire() as conn:
+        await conn.execute(
+            "UPDATE users SET name = $2 WHERE id = $1::uuid",
+            user_id,
+            req.name.strip(),
+        )
+        return await _fetch_profile(conn, user_id)
+
+
+@app.get("/api/users/me/ai-settings")
+async def get_my_ai_settings(user_id: str = Depends(get_current_user_id)):
+    async with get_pool().acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT ai_provider_label, ai_api_base, ai_model, ai_api_key
+            FROM users WHERE id = $1::uuid
+            """,
+            user_id,
+        )
+        if not row:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    return _format_ai_settings_row(row)
+
+
+@app.put("/api/users/me/ai-settings")
+async def update_my_ai_settings(
+    req: AiSettingsReq,
+    user_id: str = Depends(get_current_user_id),
+):
+    label = req.ai_provider_label.strip()
+    api_base = req.ai_api_base.strip()
+    model = req.ai_model.strip()
+    new_key = req.ai_api_key.strip() if req.ai_api_key is not None else None
+
+    async with get_pool().acquire() as conn:
+        if new_key:
+            row = await conn.fetchrow(
+                """
+                UPDATE users
+                SET ai_provider_label = $2, ai_api_base = $3, ai_model = $4, ai_api_key = $5
+                WHERE id = $1::uuid
+                RETURNING ai_provider_label, ai_api_base, ai_model, ai_api_key
+                """,
+                user_id,
+                label,
+                api_base,
+                model,
+                new_key,
+            )
+        else:
+            row = await conn.fetchrow(
+                """
+                UPDATE users
+                SET ai_provider_label = $2, ai_api_base = $3, ai_model = $4
+                WHERE id = $1::uuid
+                RETURNING ai_provider_label, ai_api_base, ai_model, ai_api_key
+                """,
+                user_id,
+                label,
+                api_base,
+                model,
+            )
+        if not row:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    return _format_ai_settings_row(row)
+
+
+@app.delete("/api/users/me/ai-settings")
+async def clear_my_ai_settings(user_id: str = Depends(get_current_user_id)):
+    async with get_pool().acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            UPDATE users
+            SET ai_provider_label = '', ai_api_base = '', ai_model = '', ai_api_key = ''
+            WHERE id = $1::uuid
+            RETURNING ai_provider_label, ai_api_base, ai_model, ai_api_key
+            """,
+            user_id,
+        )
+        if not row:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    return _format_ai_settings_row(row)
+
+
+@app.post("/api/users/me/ai-settings/test")
+async def test_my_ai_settings(
+    req: AiSettingsReq,
+    user_id: str = Depends(get_current_user_id),
+):
+    async with get_pool().acquire() as conn:
+        existing = await conn.fetchrow(
+            "SELECT ai_api_base, ai_model, ai_api_key FROM users WHERE id = $1::uuid",
+            user_id,
+        )
+    api_base = req.ai_api_base.strip() or (existing["ai_api_base"] if existing else "")
+    model = req.ai_model.strip() or (existing["ai_model"] if existing else "")
+    api_key = (
+        req.ai_api_key.strip()
+        if req.ai_api_key and req.ai_api_key.strip()
+        else (existing["ai_api_key"] if existing else "")
+    )
+    try:
+        return await test_llm_connection(
+            LLMConfig(api_base=api_base, api_key=api_key, model=model, source="user")
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Connection test failed: {exc}",
+        ) from exc
+
+
+@app.get("/api/users/me/history")
+async def get_my_history(user_id: str = Depends(get_current_user_id)):
+    async with get_pool().acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT a.id, a.question_id, a.solved_by, a.status, a.started_at,
+                   a.submitted_at, a.duration_sec, a.late_submission,
+                   q.title AS question_title, q.round_type, q.time_limit_sec,
+                   r.id AS room_id, r.name AS room_name,
+                   u.name AS solver_name,
+                   e.overall_score, e.xp_awarded, e.model_name
+            FROM attempts a
+            JOIN questions q ON q.id = a.question_id
+            JOIN rooms r ON r.id = q.room_id
+            JOIN room_members rm ON rm.room_id = r.id AND rm.user_id = $1::uuid
+            JOIN users u ON u.id = a.solved_by
+            LEFT JOIN evaluations e ON e.attempt_id = a.id
+            WHERE a.solved_by = $1::uuid
+            ORDER BY COALESCE(a.submitted_at, a.started_at) DESC
+            LIMIT 100
+            """,
+            user_id,
+        )
+    return [row_to_dict(r) for r in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -405,8 +599,14 @@ async def get_room(room_id: str, user_id: str = Depends(get_current_user_id)):
 @app.post("/api/ai/questions/assist")
 async def ai_question_assist(
     req: QuestionAiAssistReq,
-    _user_id: str = Depends(get_current_user_id),
+    user_id: str = Depends(get_current_user_id),
 ):
+    async with get_pool().acquire() as conn:
+        user_row = await conn.fetchrow(
+            "SELECT ai_api_base, ai_model, ai_api_key FROM users WHERE id = $1::uuid",
+            user_id,
+        )
+    llm_cfg = resolve_llm_config(dict(user_row) if user_row else None)
     try:
         return await generate_question_content(
             target=req.target,
@@ -417,6 +617,7 @@ async def ai_question_assist(
             starter_code=req.starter_code,
             test_cases=[tc.model_dump() for tc in req.test_cases_json],
             instructions=req.instructions,
+            llm_config=llm_cfg,
         )
     except Exception as exc:
         raise HTTPException(
@@ -799,9 +1000,11 @@ async def run_ai_evaluation(attempt_id: str) -> None:
         row = await conn.fetchrow(
             """
             SELECT a.*, q.id AS q_id, q.round_type, q.title, q.prompt_md, q.rubric_notes,
-                   q.time_limit_sec, q.created_by AS author_id
+                   q.time_limit_sec, q.created_by AS author_id,
+                   su.ai_api_base, su.ai_model, su.ai_api_key
             FROM attempts a
             JOIN questions q ON q.id = a.question_id
+            JOIN users su ON su.id = a.solved_by
             WHERE a.id = $1::uuid
             """,
             attempt_id,
@@ -829,6 +1032,8 @@ async def run_ai_evaluation(attempt_id: str) -> None:
     last_error = ""
     retries_used = 0
 
+    llm_cfg = resolve_llm_config(dict(row))
+
     for attempt_num in range(1, max_attempts + 1):
         retries_used = attempt_num
         try:
@@ -841,6 +1046,7 @@ async def run_ai_evaluation(attempt_id: str) -> None:
                 notes_md=row["notes_md"] or "",
                 test_results=test_results,
                 image_b64=image_b64,
+                llm_config=llm_cfg,
             )
             break
         except Exception as exc:
